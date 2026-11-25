@@ -1,268 +1,359 @@
-import hashlib
-import sys
 import ctypes
+import hashlib
 import json
 import re
+import sys
 import time
 import unicodedata
 import uuid
+import webbrowser
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from ctypes import wintypes
 from playwright.sync_api import sync_playwright, Error
 
 URL_FORMS = 'https://forms.gle/ftf2GbJbaAEzYopt6'
+URL_PLANILHA = 'https://docs.google.com/spreadsheets/d/1h05hstbOpYneCWy1tVuPUaxDiBlfoiykx2bgu9UBHIs/edit?usp=sharing'
+NAVEGADOR = 'msedge'
+ATRASO = 500  # milissegundos entre campos
+
+# Ordem: nome, tempo, descrição, realizações, status, ajuda, urgência
+TAREFAS = [
+    ('Finalizar relatório', '2 horas', 'Documentação', 1, 'Em execução', 'Não', 5),
+    ('Revisar projeto', '1 hora', 'Revisão técnica', 1, 'Não iniciada', 'Sim', 3),
+]
+
 PERGUNTAS = {
     'tarefa': 'Nome da tarefa',
+    'tempo_medio': 'Tempo médio para duração da tarefa',
     'descricao': 'Descrição da tarefa',
     'realizacoes': 'A tarefa vai ser realizada quantas vezes',
     'status': 'Status da tarefa',
     'ajuda_externa': 'Você tem alguma ajuda externa?',
-    'tempo_medio': 'Tempo médio para duração da tarefa',
-    'urgencia': 'Urgência da tarefa'
+    'urgencia': 'Urgência da tarefa',
 }
-TAREFAS = [
-    dict(tarefa='Finalizar relatório', descricao='Documentação', realizacoes=1,
-         status='Em execução', ajuda_externa='Não', tempo_medio='2 horas', urgencia=5),
-    dict(tarefa='Revisar projeto', descricao='Revisão técnica', realizacoes=1,
-         status='Não iniciada', ajuda_externa='Sim', tempo_medio='1 hora', urgencia=3)
-]
-TEMPOS = {10: '10 min', 30: '30 min', 60: '1 h', 90: '1 h 30 min',
-          120: '2 h', 150: '2 h 30 min'}
+CAMPOS = list(PERGUNTAS)
+ORDEM = ['tarefa', 'descricao', 'realizacoes', 'status', 'ajuda_externa', 'tempo_medio', 'urgencia']
 STATUS = ['Não iniciada', 'Em execução', 'Concluída']
+TEMPOS = {10: '10 min', 30: '30 min', 60: '1 h', 90: '1 h 30 min', 120: '2 h', 150: '2 h 30 min'}
 ARQUIVO = Path(__file__).resolve().parent / f'registro_forms_{hashlib.sha1(URL_FORMS.encode()).hexdigest()[:8]}.json'
-CURSOR = '''document.addEventListener('mousemove', e => {
-    let c = document.getElementById('cursor_automacao');
-    if (!c) {
-        c = document.createElement('div'); c.id = 'cursor_automacao';
-        c.style.cssText = 'position:fixed;z-index:2147483647;width:20px;height:20px;background:red;border:2px solid white;border-radius:50%;pointer-events:none;transform:translate(-50%,-50%)';
-        document.documentElement.appendChild(c);
+CURSOR = """(() => {
+    function atualizar(x, y) {
+        let cursor = document.getElementById('__cursor_automacao');
+        if (!cursor) {
+            cursor = document.createElement('div');
+            cursor.id = '__cursor_automacao';
+            cursor.style.cssText = 'position:fixed;z-index:2147483647;width:20px;height:20px;' +
+                'border:2px solid white;border-radius:50%;background:rgba(230,30,30,.85);' +
+                'box-shadow:0 0 8px rgba(0,0,0,.6);pointer-events:none;' +
+                'transform:translate(-50%,-50%);';
+            document.documentElement.appendChild(cursor);
+        }
+        cursor.style.left = x + 'px';
+        cursor.style.top = y + 'px';
+        return cursor;
     }
-    c.style.left = e.clientX + 'px'; c.style.top = e.clientY + 'px';
-});'''
+    document.addEventListener('mousemove', event => atualizar(event.clientX, event.clientY), true);
+    document.addEventListener('mousedown', () => {
+        const cursor = document.getElementById('__cursor_automacao');
+        if (cursor) cursor.style.background = 'rgba(30,60,230,.9)';
+    }, true);
+    document.addEventListener('mouseup', () => {
+        const cursor = document.getElementById('__cursor_automacao');
+        if (cursor) cursor.style.background = 'rgba(230,30,30,.85)';
+    }, true);
+})();"""
 
+TAREFAS_PARA_CADASTRAR = [
+    {
+        "tarefa": "Finalizar relatório",
+        "tempo_medio": "2 horas",
+        "descricao": "Documentação",
+        "realizacoes": 1,
+        "status": "Em execução",
+        "ajuda_externa": "Não",
+        "urgencia": 5
+    },
+    {
+        "tarefa": "Revisar projeto",
+        "tempo_medio": "1 hora",
+        "descricao": "Revisão técnica",
+        "realizacoes": 1,
+        "status": "Não iniciada",
+        "ajuda_externa": "Sim",
+        "urgencia": 3
+    }
+]
 
 def normalizar(valor):
-    return ' '.join(''.join(c for c in unicodedata.normalize('NFD', str(valor))
-                   if unicodedata.category(c) != 'Mn').casefold().split())
-
-def validar(dados):
-    d = {k: str(dados.get(k, '')).strip() for k in PERGUNTAS}
-    if not all(d.values()):
-        raise ValueError('Preencha todos os campos.')
-    n = 6 if normalizar(d['realizacoes']) == 'mais de 5' else int(d['realizacoes'])
-    u = int(d['urgencia'])
-    if n < 1 or not 1 <= u <= 5:
-        raise ValueError('Realizações devem ser positivas e urgência de 1 a 5.')
-    d['realizacoes'], d['urgencia'] = ('Mais de 5' if n > 5 else n), u
-    d['status'] = {'1': STATUS[0], '2': STATUS[1], '3': STATUS[2]}.get(d['status'], d['status'])
-    d['status'] = next((s for s in STATUS if normalizar(s) == normalizar(d['status'])), None)
-    d['ajuda_externa'] = {'s': 'Sim', 'sim': 'Sim', 'n': 'Não', 'nao': 'Não'}.get(normalizar(d['ajuda_externa']))
-    t = normalizar(d['tempo_medio'])
-    partes = re.findall(r'(\d+(?:[.,]\d+)?)\s*(horas?|hrs?|h|minutos?|mins?|min)', t)
-    minutos = sum(float(v.replace(',', '.')) * (60 if unidade.startswith('h') else 1) for v, unidade in partes)
-    d['tempo_medio'] = '3 h ou mais' if minutos >= 180 else TEMPOS.get(minutos)
-    if not all(d.values()):
-        raise ValueError('Status, ajuda externa ou duração inválidos.')
-    return d
+    return ''.join(c for c in unicodedata.normalize('NFD', str(valor)) if not unicodedata.combining(c)).casefold().strip()
 
 
-def mostrar_navegador(pagina):
+def validar(campo, valor):
+    texto = str(valor).strip()
+    n = normalizar(texto)
+    if campo in ('tarefa', 'descricao') and texto:
+        return texto
+    if campo == 'status':
+        for i, s in enumerate(STATUS, 1):
+            if n in (str(i), normalizar(s)):
+                return s
+    if campo == 'ajuda_externa':
+        if n in ('s', 'sim'): return 'Sim'
+        if n in ('n', 'nao'): return 'Não'
+    if campo == 'realizacoes':
+        if n == 'mais de 5': return 'Mais de 5'
+        if n.isdigit() and int(n) >= 1:
+            return int(n) if int(n) <= 5 else 'Mais de 5'
+    if campo == 'urgencia' and n in ('1', '2', '3', '4', '5'):
+        return int(n)
+    if campo == 'tempo_medio':
+        if n == '3 h ou mais': return '3 h ou mais'
+        partes = re.findall(r'(\d+(?:[.,]\d+)?)\s*(horas?|hrs?|h|minutos?|mins?|min)', n)
+        minutos = sum(float(q.replace(',', '.')) * (60 if u.startswith('h') else 1) for q, u in partes)
+        if minutos >= 180: return '3 h ou mais'
+        if minutos in TEMPOS: return TEMPOS[minutos]
+    raise ValueError(f'Valor inválido para {PERGUNTAS[campo]}: {valor}')
+
+def carregar():
+    registro = json.loads(ARQUIVO.read_text(encoding='utf-8')) if ARQUIVO.exists() else {'versao': 1, 'url': URL_FORMS, 'tarefas': {}}
+    if not isinstance(registro.get('tarefas'), dict):
+        raise ValueError('Registro local inválido. Não apague o arquivo sem conferir os envios.')
+    return registro
+
+
+def registrar(registro, identificador, dados, origem):
+    agora = datetime.now().isoformat(timespec='seconds')
+    anterior = registro['tarefas'].get(identificador, {})
+    envios = list(anterior.get('envios', []))
+    envios.append({'quando': agora, 'realizacoes': dados['realizacoes']})
+    registro['tarefas'][identificador] = {
+        'origem': origem,
+        'cadastrada_em': anterior.get('cadastrada_em', agora),
+        'dados': dados,
+        'envios': envios,
+    }
+    temporario = ARQUIVO.with_suffix('.json.tmp')
+    temporario.write_text(json.dumps(registro, ensure_ascii=False, indent=2), encoding='utf-8')
+    temporario.replace(ARQUIVO)
+
+
+def abrir(p):
+    try:
+        navegador = p.chromium.launch(channel=NAVEGADOR, headless=False, args=['--start-maximized'])
+    except Error:
+        navegador = p.chromium.launch(headless=False, args=['--start-maximized'])
+    return navegador
+
+
+def formulario(navegador):
+    pagina = navegador.new_page(no_viewport=True, locale='pt-BR')
+    pagina.set_default_timeout(20000)
+    pagina.add_init_script(CURSOR)
+    pagina.goto(URL_FORMS, wait_until='domcontentloaded')
+    pagina.locator('div[role="listitem"]').first.wait_for()
     pagina.bring_to_front()
-    if sys.platform == 'win32':
-        # O Windows pode impedir que uma janela roube o foco do terminal.
-        user32 = ctypes.windll.user32
-        marcador = 'AUTOMACAO_FORMS_' + uuid.uuid4().hex
-        titulo = pagina.title()
-        pagina.evaluate('(t) => document.title = t', marcador)
-        try:
-            user32.FindWindowW.restype = ctypes.c_void_p
-            user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-            user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
-            user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            for sufixo in (' - Google Chrome', ' - Microsoft Edge', ' - Chromium', ''):
-                janela = user32.FindWindowW(None, marcador + sufixo)
-                if janela:
-                    user32.ShowWindow(janela, 3)
-                    user32.SetForegroundWindow(janela)
-                    break
-        finally:
-            pagina.evaluate('(t) => document.title = t', titulo)
-    pagina.bring_to_front()
+    return pagina
+
 
 def clicar(pagina, elemento):
     elemento.scroll_into_view_if_needed()
     caixa = elemento.bounding_box()
-    if not caixa:
-        raise ValueError('Elemento não visível.')
-    pagina.mouse.move(caixa['x'] + caixa['width']/2, caixa['y'] + caixa['height']/2, steps=25)
-    time.sleep(.25)
+    if caixa:
+        pagina.mouse.move(caixa['x'] + caixa['width']/2, caixa['y'] + caixa['height']/2, steps=20)
     elemento.click()
 
 
-def preencher(pagina, item, campo, valor):
-    opcoes = item.locator('[role="radio"], [role="checkbox"]')
-    lista = item.get_by_role('listbox')
-    suspensa = lista.count() > 0
-    if suspensa:
-        clicar(pagina, lista.first)
-        pagina.wait_for_selector('[role="option"]:visible')
-        opcoes = pagina.locator('[role="option"]:visible')
-    if opcoes.count():
-        elementos = opcoes.all()
-        if campo == 'urgencia' and len(elementos) == 5 and not suspensa:
-            alvo = elementos[int(valor)-1]
-        else:
-            rotulos = [normalizar(e.get_attribute('data-value') or e.get_attribute('aria-label') or e.inner_text()) for e in elementos]
-            v = normalizar(valor)
-            indices = [i for i, r in enumerate(rotulos) if r == v]
-            if not indices:
-                indices = [i for i, r in enumerate(rotulos) if r.startswith(v) and len(r) > len(v) and not r[len(v)].isalnum()]
-            if len(indices) != 1:
-                raise ValueError(f'Opção {valor} não encontrada ou ambígua em {campo}: {rotulos}')
-            alvo = elementos[indices[0]]
-        clicar(pagina, alvo)
-        if not suspensa and alvo.get_attribute('aria-checked') != 'true':
-            raise ValueError(f'Opção não marcada: {campo}')
-    else:
-        caixa = item.locator('textarea, input[type="text"], input[type="number"], input[type="email"], input:not([type])').first
-        clicar(pagina, caixa)
-        caixa.fill('')
-        caixa.press_sequentially(str(valor), delay=60)
-        if caixa.input_value() != str(valor):
-            raise ValueError(f'Texto incorreto: {campo}')
-    time.sleep(.5)
+def escolher(pagina, opcoes, valor):
+    alvo = normalizar(valor)
+    pares = [(e, normalizar(e.get_attribute('data-value') or e.get_attribute('aria-label') or e.inner_text())) for e in opcoes.all()]
+    exatos = [e for e, r in pares if r == alvo]
+    candidatos = exatos or [e for e, r in pares if r.startswith(alvo) and len(r) > len(alvo) and not r[len(alvo)].isalnum()]
+    if len(candidatos) != 1:
+        raise ValueError(f'Opção não encontrada ou ambígua: {valor}')
+    clicar(pagina, candidatos[0])
 
-def cadastrar(pagina, registro, identificador, dados, origem):
-    abrir_forms(pagina)
-    mostrar_navegador(pagina)
-    print("Preenchimento em 5 segundos. Se necessário, use Alt+Tab para ver o navegador.", flush=True)
-    time.sleep(5)
-    pagina.wait_for_selector('div[role="listitem"]')
-    pendentes = dict(PERGUNTAS)
+def preencher(pagina, dados):
+    pendentes = ORDEM.copy()
     for _ in range(10):
-        itens = pagina.locator('div[role="listitem"]').all()
-        for campo, titulo in list(pendentes.items()):
-            candidatos = []
-            for item in itens:
-                h = item.get_by_role('heading')
-                if item.is_visible() and h.count():
-                    texto = normalizar(h.first.inner_text().splitlines()[0].replace('*', ''))
-                    candidatos.append((item, texto))
-            alvo = normalizar(titulo)
-            encontrados = [i for i, t in candidatos if t == alvo] or [i for i, t in candidatos if alvo in t]
-            if len(encontrados) > 1:
-                raise ValueError(f'Pergunta ambígua: {titulo}')
-            if encontrados:
-                preencher(pagina, encontrados[0], campo, dados[campo])
-                del pendentes[campo]
-        if not pendentes:
-            break
-        proxima = pagina.get_by_role('button', name=re.compile(r'^(Próxima|Proxima|Next)$', re.I))
-        if not proxima.count():
-            break
-        clicar(pagina, proxima.first)
-        time.sleep(.8)
-    if pendentes:
-        raise ValueError(f'Perguntas não encontradas: {list(pendentes.values())}')
+        perguntas = []
+        for item in pagina.locator('div[role="listitem"]:visible').all():
+            titulo = item.locator('[role="heading"]')
+            if titulo.count():
+                texto = titulo.first.inner_text().strip().splitlines()
+                if texto: perguntas.append((item, normalizar(texto[0].replace('*', ''))))
+        for campo in pendentes.copy():
+            alvo = normalizar(PERGUNTAS[campo])
+            encontrados = [i for i, t in perguntas if t == alvo] or [i for i, t in perguntas if alvo in t]
+            if not encontrados: continue
+            if len(encontrados) != 1: raise ValueError(f'Pergunta ambígua: {alvo}')
+            item = encontrados[0]
+            valor = dados[campo]
+            radios = item.locator('[role="radio"], [role="checkbox"]')
+            lista = item.locator('[role="listbox"]')
+            if campo == 'urgencia' and radios.count() == 5:
+                clicar(pagina, radios.nth(int(valor)-1))
+            elif radios.count():
+                escolher(pagina, radios, valor)
+            elif lista.count():
+                clicar(pagina, lista.first)
+                opcoes = pagina.locator('[role="option"]:visible')
+                opcoes.first.wait_for()
+                escolher(pagina, opcoes, valor)
+            else:
+                caixa = item.locator('textarea, input[type="text"], input[type="number"], input[type="email"], input:not([type])').first
+                clicar(pagina, caixa)
+                caixa.fill('')
+                caixa.press_sequentially(str(valor), delay=60)
+            pendentes.remove(campo)
+            pagina.wait_for_timeout(ATRASO)
+        if not pendentes: break
+        proximo = pagina.get_by_role('button', name=re.compile(r'^(Próxima|Proxima|Next)$', re.I))
+        if not proximo.count(): break
+        clicar(pagina, proximo.first)
+        pagina.wait_for_timeout(800)
+    if pendentes: raise ValueError(f'Perguntas não encontradas: {pendentes}')
     clicar(pagina, pagina.get_by_role('button', name=re.compile(r'^(Enviar|Submit)$', re.I)).first)
-    try:
-        pagina.wait_for_url(re.compile('formResponse'))
-        pagina.get_by_text(re.compile(r'Sua resposta foi registrada|Your response has been recorded', re.I)).first.wait_for()
-    except Error as e:
-        raise RuntimeError('Envio sem confirmação. Confira as respostas antes de tentar novamente.') from e
-    agora = datetime.now().isoformat(timespec='seconds')
-    anterior = registro['tarefas'].get(identificador, {})
-    envios = list(anterior.get('envios', []))
-    envios.append(dict(quando=agora, realizacoes=dados['realizacoes']))
-    registro['tarefas'][identificador] = dict(origem=origem,
-                                             cadastrada_em=anterior.get('cadastrada_em', agora), dados=dados,
-                                             envios=envios)
-    temp = ARQUIVO.with_suffix('.json.tmp')
-    temp.write_text(json.dumps(registro, ensure_ascii=False, indent=2), encoding='utf-8')
-    temp.replace(ARQUIVO)
-    print('Tarefa cadastrada:', dados['tarefa'])
-    time.sleep(3)
+    pagina.wait_for_url(re.compile('formResponse'))
+    pagina.locator('div[role="listitem"]').first.wait_for(state='hidden')
+    pagina.wait_for_timeout(1500)
 
-def menu(pagina, registro):
-    while True:
-        opcao = input('\n1 - Cadastrar nova tarefa\n2 - Visualizar tarefas\n3 - Salvar e finalizar\nOpção: ')
-        if opcao == '3':
-            return
-        if opcao == '2':
-            for i, entrada in enumerate(registro['tarefas'].values(), 1):
-                print(i, ' | '.join(f'{k}: {v}' for k, v in entrada['dados'].items()))
-            print('Total:', len(registro['tarefas']), '(registro local)')
-        elif opcao == '1':
+
+def enviar(p, registro, tarefas):
+    if not tarefas: return
+    navegador = abrir(p)
+    try:
+        for identificador, dados, origem in tarefas:
+            pagina = formulario(navegador)
             try:
-                nome = input('Nome da tarefa (Enter cancela): ').strip()
-                if not nome:
-                    continue
-                dados = {'tarefa': nome}
-                for campo, titulo in PERGUNTAS.items():
-                    if campo != 'tarefa':
-                        dica = {'status': ' (1 - Não iniciada / 2 - Em execução / 3 - Concluída)',
-                                'ajuda_externa': ' (S/N)', 'urgencia': ' (1 a 5)',
-                                'tempo_medio': ' (ex.: 2 horas)'}.get(campo, '')
-                        dados[campo] = input(titulo + dica + ': ')
-                cadastrar(pagina, registro, 'menu-' + uuid.uuid4().hex[:12], validar(dados), 'menu')
-            except (ValueError, Error, RuntimeError) as e:
-                print('Erro:', e)
-        else:
-            print('Opção inválida.')
+                print(f'\nCadastrando: {dados["tarefa"]}')
+                preencher(pagina, dados)
+                registrar(registro, identificador, dados, origem)
+                print('[OK] Tarefa cadastrada!')
+            finally:
+                pagina.close()
+    finally:
+        navegador.close()
 
 
-def abrir_forms(pagina):
-    print(f"Abrindo {URL_FORMS}...", flush=True)
-    pagina.bring_to_front()
+def iniciais():
+    tarefas, contagem = [], Counter()
+    for valores in TAREFAS:
+        try:
+            if len(valores) != len(CAMPOS): raise ValueError('Quantidade incorreta de campos')
+            bruto = dict(zip(CAMPOS, valores))
+            resumo = hashlib.sha1(json.dumps(bruto, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:12]
+            contagem[resumo] += 1
+            identificador = f'auto-{resumo}-{contagem[resumo]}'
+            tarefas.append((identificador, {c: validar(c, v) for c, v in bruto.items()}, 'lista'))
+        except ValueError as erro:
+            print(f'[ERRO] {erro}')
+    return tarefas
+
+
+def nova_tarefa():
+    dados = {}
+    dicas = {'status': ' (1-Não iniciada, 2-Em execução, 3-Concluída)', 'tempo_medio': ' (ex.: 2 horas)', 'urgencia': ' (1 a 5)', 'ajuda_externa': ' (Sim/Não)', 'realizacoes': ' (1 a 5 ou mais)'}
+    for campo in ORDEM:
+        while True:
+            valor = input(PERGUNTAS[campo] + dicas.get(campo, '') + ': ').strip()
+            if campo == 'tarefa' and not valor: return None
+            try:
+                dados[campo] = validar(campo, valor)
+                break
+            except ValueError as erro:
+                print(erro)
+    return ('menu-' + uuid.uuid4().hex[:12], dados, 'menu')
+
+
+def focar_janela_planilha():
+    if sys.platform != 'win32':
+        return None
+
+    user32 = ctypes.windll.user32
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    for _ in range(20):
+        planilhas = []
+        navegadores = []
+
+        @callback_type
+        def listar_janelas(hwnd, _):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            tamanho = user32.GetWindowTextLengthW(hwnd)
+            titulo = ctypes.create_unicode_buffer(tamanho + 1)
+            user32.GetWindowTextW(hwnd, titulo, tamanho + 1)
+            texto = titulo.value.casefold()
+            if any(nome in texto for nome in ('google sheets', 'spreadsheets', 'planilhas google')):
+                planilhas.append(hwnd)
+            elif texto.endswith((' - microsoft edge', ' - google chrome', ' - chromium')):
+                navegadores.append(hwnd)
+            return True
+
+        user32.EnumWindows(listar_janelas, 0)
+        janela = planilhas[0] if planilhas else navegadores[0] if navegadores else None
+        if janela:
+            user32.ShowWindow(janela, 9)
+            user32.BringWindowToTop(janela)
+            return bool(user32.SetForegroundWindow(janela))
+        time.sleep(0.25)
+    return False
+
+
+def abrir_planilha():
     try:
-        pagina.goto(URL_FORMS, wait_until="commit", timeout=60000)
-        pagina.wait_for_selector('div[role="listitem"]', timeout=30000)
-    except Error as erro:
-        print(f"Falha na navegação: {erro}\nEndereço atual: {pagina.url}", flush=True)
-        print("Cole o link acima na barra do navegador, abra o formulário e volte ao terminal.")
-        input("Pressione Enter quando o formulário estiver aberto: ")
-        pagina.wait_for_selector('div[role="listitem"]', timeout=15000)
-    print(f"Formulário carregado: {pagina.url}", flush=True)
+        aberta = webbrowser.open(URL_PLANILHA, new=1, autoraise=True)
+    except (webbrowser.Error, OSError) as erro:
+        print(f'[ERRO] Não foi possível abrir a planilha: {erro}')
+        return
+    if not aberta:
+        print('[ERRO] Não foi possível abrir a planilha no navegador padrão.')
+        return
+    focada = focar_janela_planilha()
+    if focada is False:
+        print('[AVISO] A planilha abriu, mas o Windows não permitiu trazê-la para frente. Use Alt+Tab.')
+    else:
+        print('[OK] Planilha de respostas aberta na tela.')
+
 
 def main():
-    registro = json.loads(ARQUIVO.read_text(encoding='utf-8')) if ARQUIVO.exists() else {'versao': 1, 'url': URL_FORMS, 'tarefas': {}}
+    registro = carregar()
     with sync_playwright() as p:
         try:
-            navegador = p.chromium.launch(channel='msedge', headless=False, args=['--start-maximized'], slow_mo=100)
-        except Error:
-            navegador = p.chromium.launch(headless=False, args=['--start-maximized'], slow_mo=100)
-        contexto = navegador.new_context(no_viewport=True, locale='pt-BR')
-        print("Navegador iniciado.", flush=True)
-        contexto.add_init_script(CURSOR)
-        pagina = contexto.new_page()
-        pagina.set_default_timeout(20000)
-        abrir_forms(pagina)
-        if "accounts.google.com" in pagina.url:
-            raise RuntimeError("O formulário exige login.")
-        pagina.wait_for_selector('div[role="listitem"]')
-        print("Google Forms aberto no navegador!")
-        contagem = {}
-        for numero, item in enumerate(TAREFAS, start=1):
-            base = json.dumps({k: item.get(k) for k in PERGUNTAS}, sort_keys=True, ensure_ascii=False, default=str)
-            resumo = hashlib.sha1(base.encode()).hexdigest()[:12]
-            if str(item.get('id') or '').strip():
-                identificador = str(item['id']).strip()
-            else:
-                contagem[resumo] = contagem.get(resumo, 0) + 1
-                identificador = f'auto-{resumo}-{contagem[resumo]}'
-            try:
-                dados = validar(item)
-            except ValueError as e:
-                print('Tarefa inválida:', e)
-                continue
-            print(f"\n[CADASTRO] Tarefa {numero} de {len(TAREFAS)}: {dados['tarefa']}", flush=True)
-            cadastrar(pagina, registro, identificador, dados, 'lista')
-        menu(pagina, registro)
-        input('Pressione Enter para fechar o navegador...')
-        navegador.close()
+            enviar(p, registro, iniciais())
+        except Exception as erro:
+            print(f'[ERRO] {erro}. Confira as respostas antes de reenviar.')
+        while True:
+            print('\n1 - Cadastrar nova tarefa\n2 - Abrir planilha de respostas\n3 - Salvar e finalizar')
+            opcao = input('Escolha: ').strip()
+            if opcao == '3': break
+            if opcao == '2': abrir_planilha()
+            elif opcao == '1':
+                try:
+                    tarefa = nova_tarefa()
+                    if tarefa: enviar(p, registro, [tarefa])
+                except Exception as erro:
+                    print(f'[ERRO] {erro}. Confira as respostas antes de reenviar.')
+            else: print('Opção inválida.')
+    print('Programa finalizado.')
+
 
 if __name__ == '__main__':
     try:
         main()
-    except (Exception, KeyboardInterrupt) as erro:
-        print('Programa interrompido:', erro)
+    except (KeyboardInterrupt, EOFError):
+        print('\nPrograma encerrado.')

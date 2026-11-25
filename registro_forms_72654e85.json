@@ -7,11 +7,11 @@
       "cadastrada_em": "2026-11-18T11:30:54",
       "dados": {
         "tarefa": "Revisar projeto",
+        "tempo_medio": "1 h",
         "descricao": "Revisão técnica",
         "realizacoes": 1,
         "status": "Não iniciada",
         "ajuda_externa": "Sim",
-        "tempo_medio": "1 h",
         "urgencia": 3
       },
       "envios": [
@@ -22,6 +22,22 @@
         {
           "quando": "2026-11-25T15:29:57",
           "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:04:14",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:07:23",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:16:43",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:22:20",
+          "realizacoes": 1
         }
       ]
     },
@@ -30,11 +46,11 @@
       "cadastrada_em": "2026-11-18T14:11:52",
       "dados": {
         "tarefa": "Finalizar relatório",
+        "tempo_medio": "2 h",
         "descricao": "Documentação",
         "realizacoes": 1,
         "status": "Em execução",
         "ajuda_externa": "Não",
-        "tempo_medio": "2 h",
         "urgencia": 5
       },
       "envios": [
@@ -44,6 +60,22 @@
         },
         {
           "quando": "2026-11-25T15:29:31",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:03:59",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:07:08",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:16:28",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:22:05",
           "realizacoes": 1
         }
       ]
@@ -63,6 +95,44 @@
       "envios": [
         {
           "quando": "2026-11-25T15:37:14",
+          "realizacoes": 1
+        }
+      ]
+    },
+    "menu-443ffe52c16c": {
+      "origem": "menu",
+      "cadastrada_em": "2026-11-25T16:05:11",
+      "dados": {
+        "tarefa": "estudar para prova",
+        "descricao": "estudos",
+        "realizacoes": 3,
+        "status": "Em execução",
+        "ajuda_externa": "Não",
+        "tempo_medio": "3 h ou mais",
+        "urgencia": 2
+      },
+      "envios": [
+        {
+          "quando": "2026-11-25T16:05:11",
+          "realizacoes": 3
+        }
+      ]
+    },
+    "menu-3c9f13db71cc": {
+      "origem": "menu",
+      "cadastrada_em": "2026-11-25T16:09:03",
+      "dados": {
+        "tarefa": "atender cliente das 14:30",
+        "descricao": "trabalho",
+        "realizacoes": 1,
+        "status": "Não iniciada",
+        "ajuda_externa": "Não",
+        "tempo_medio": "3 h ou mais",
+        "urgencia": 5
+      },
+      "envios": [
+        {
+          "quando": "2026-11-25T16:09:03",
           "realizacoes": 1
         }
       ]
