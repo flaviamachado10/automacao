@@ -38,6 +38,14 @@
         {
           "quando": "2026-11-25T16:22:20",
           "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:24:39",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:28:22",
+          "realizacoes": 1
         }
       ]
     },
@@ -76,6 +84,14 @@
         },
         {
           "quando": "2026-11-25T16:22:05",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:24:24",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:28:08",
           "realizacoes": 1
         }
       ]

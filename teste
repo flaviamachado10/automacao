@@ -2,11 +2,12 @@ import ctypes
 import hashlib
 import json
 import re
+import shutil
 import sys
+import subprocess
 import time
 import unicodedata
 import uuid
-import webbrowser
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -298,9 +299,9 @@ def focar_janela_planilha():
             titulo = ctypes.create_unicode_buffer(tamanho + 1)
             user32.GetWindowTextW(hwnd, titulo, tamanho + 1)
             texto = titulo.value.casefold()
-            if any(nome in texto for nome in ('google sheets', 'spreadsheets', 'planilhas google')):
+            if any(nome in texto for nome in ('google sheets', 'spreadsheets', 'planilhas google')) and texto.endswith(' - google chrome'):
                 planilhas.append(hwnd)
-            elif texto.endswith((' - microsoft edge', ' - google chrome', ' - chromium')):
+            elif texto.endswith(' - google chrome'):
                 navegadores.append(hwnd)
             return True
 
@@ -314,20 +315,31 @@ def focar_janela_planilha():
     return False
 
 
+def localizar_chrome():
+    candidatos = [
+        shutil.which('chrome.exe'),
+        Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe'),
+        Path(r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe'),
+        Path.home() / 'AppData' / 'Local' / 'Google' / 'Chrome' / 'Application' / 'chrome.exe',
+    ]
+    for candidato in candidatos:
+        if candidato and Path(candidato).is_file():
+            return Path(candidato)
+    raise FileNotFoundError('Google Chrome não foi encontrado neste computador.')
+
+
 def abrir_planilha():
     try:
-        aberta = webbrowser.open(URL_PLANILHA, new=1, autoraise=True)
-    except (webbrowser.Error, OSError) as erro:
+        chrome = localizar_chrome()
+        subprocess.Popen([str(chrome), '--new-window', URL_PLANILHA])
+    except OSError as erro:
         print(f'[ERRO] Não foi possível abrir a planilha: {erro}')
-        return
-    if not aberta:
-        print('[ERRO] Não foi possível abrir a planilha no navegador padrão.')
         return
     focada = focar_janela_planilha()
     if focada is False:
-        print('[AVISO] A planilha abriu, mas o Windows não permitiu trazê-la para frente. Use Alt+Tab.')
+        print('[AVISO] A planilha abriu no Chrome, mas o Windows não permitiu trazê-la para frente. Use Alt+Tab.')
     else:
-        print('[OK] Planilha de respostas aberta na tela.')
+        print('[OK] Planilha de respostas aberta em primeiro plano no Google Chrome.')
 
 
 def main():
