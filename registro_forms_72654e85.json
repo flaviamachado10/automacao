@@ -1,0 +1,77 @@
+{
+  "versao": 1,
+  "url": "https://forms.gle/ftf2GbJbaAEzYopt6",
+  "tarefas": {
+    "auto-131a6b8a4a80-1": {
+      "origem": "lista",
+      "cadastrada_em": "2026-11-18T11:30:54",
+      "dados": {
+        "tarefa": "Revisar projeto",
+        "descricao": "Revisão técnica",
+        "realizacoes": 1,
+        "status": "Não iniciada",
+        "ajuda_externa": "Sim",
+        "tempo_medio": "1 h",
+        "urgencia": 3
+      },
+      "envios": [
+        {
+          "quando": "2026-11-18T11:30:54",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T15:29:57",
+          "realizacoes": 1
+        }
+      ]
+    },
+    "auto-e7a4dded6803-1": {
+      "origem": "lista",
+      "cadastrada_em": "2026-11-18T14:11:52",
+      "dados": {
+        "tarefa": "Finalizar relatório",
+        "descricao": "Documentação",
+        "realizacoes": 1,
+        "status": "Em execução",
+        "ajuda_externa": "Não",
+        "tempo_medio": "2 h",
+        "urgencia": 5
+      },
+      "envios": [
+        {
+          "quando": "2026-11-18T14:11:52",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T15:29:31",
+          "realizacoes": 1
+        }
+      ]
+    },
+    "menu-a734c21dbb28": {
+      "origem": "menu",
+      "cadastrada_em": "2026-11-25T15:37:14",
+      "dados": {
+        "tarefa": "FAZER FAXINA",
+        "descricao": "TTAREFA DOMESTICA",
+        "realizacoes": 1,
+        "status": "Não iniciada",
+        "ajuda_externa": "Sim",
+        "tempo_medio": "3 h ou mais",
+        "urgencia": 5
+      },
+      "envios": [
+        {
+          "quando": "2026-11-25T15:37:14",
+          "realizacoes": 1
+        }
+      ]
+    }
+  },
+  "excluidas": {
+    "auto-e7a4dded6803-1": {
+      "tarefa": "Finalizar relatório",
+      "excluida_em": "2026-11-18T11:52:26"
+    }
+  }
+}
