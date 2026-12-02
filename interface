@@ -1,0 +1,339 @@
+import hashlib
+import threading
+import queue
+import copy
+import customtkinter as ctk
+from tkinter import ttk, messagebox
+import json
+import re
+import unicodedata
+import uuid
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from playwright.sync_api import sync_playwright, Error
+
+URL_FORMS = 'https://forms.gle/ftf2GbJbaAEzYopt6'
+NAVEGADOR = 'msedge'
+ATRASO = 500  # milissegundos entre campos
+
+# Ordem: nome, tempo, descrição, realizações, status, ajuda, urgência
+TAREFAS = [
+    ('Finalizar relatório', '2 horas', 'Documentação', 1, 'Em execução', 'Não', 5),
+    ('Revisar projeto', '1 hora', 'Revisão técnica', 1, 'Não iniciada', 'Sim', 3),
+]
+
+PERGUNTAS = {
+    'tarefa': 'Nome da tarefa',
+    'tempo_medio': 'Tempo médio para duração da tarefa',
+    'descricao': 'Descrição da tarefa',
+    'realizacoes': 'A tarefa vai ser realizada quantas vezes',
+    'status': 'Status da tarefa',
+    'ajuda_externa': 'Você tem alguma ajuda externa?',
+    'urgencia': 'Urgência da tarefa',
+}
+CAMPOS = list(PERGUNTAS)
+ORDEM = ['tarefa', 'descricao', 'realizacoes', 'status', 'ajuda_externa', 'tempo_medio', 'urgencia']
+STATUS = ['Não iniciada', 'Em execução', 'Concluída']
+TEMPOS = {10: '10 min', 30: '30 min', 60: '1 h', 90: '1 h 30 min', 120: '2 h', 150: '2 h 30 min'}
+ARQUIVO = Path(__file__).resolve().parent / f'registro_forms_{hashlib.sha1(URL_FORMS.encode()).hexdigest()[:8]}.json'
+
+
+def normalizar(valor):
+    return ''.join(c for c in unicodedata.normalize('NFD', str(valor)) if not unicodedata.combining(c)).casefold().strip()
+
+
+def validar(campo, valor):
+    texto = str(valor).strip()
+    n = normalizar(texto)
+    if campo in ('tarefa', 'descricao') and texto:
+        return texto
+    if campo == 'status':
+        for i, s in enumerate(STATUS, 1):
+            if n in (str(i), normalizar(s)):
+                return s
+    if campo == 'ajuda_externa':
+        if n in ('s', 'sim'): return 'Sim'
+        if n in ('n', 'nao'): return 'Não'
+    if campo == 'realizacoes':
+        if n == 'mais de 5': return 'Mais de 5'
+        if n.isdigit() and int(n) >= 1:
+            return int(n) if int(n) <= 5 else 'Mais de 5'
+    if campo == 'urgencia' and n in ('1', '2', '3', '4', '5'):
+        return int(n)
+    if campo == 'tempo_medio':
+        if n == '3 h ou mais': return '3 h ou mais'
+        partes = re.findall(r'(\d+(?:[.,]\d+)?)\s*(horas?|hrs?|h|minutos?|mins?|min)', n)
+        minutos = sum(float(q.replace(',', '.')) * (60 if u.startswith('h') else 1) for q, u in partes)
+        if minutos >= 180: return '3 h ou mais'
+        if minutos in TEMPOS: return TEMPOS[minutos]
+    raise ValueError(f'Valor inválido para {PERGUNTAS[campo]}: {valor}')
+
+
+def carregar():
+    registro = json.loads(ARQUIVO.read_text(encoding='utf-8')) if ARQUIVO.exists() else {'versao': 1, 'url': URL_FORMS, 'tarefas': {}}
+    if not isinstance(registro.get('tarefas'), dict):
+        raise ValueError('Registro local inválido. Não apague o arquivo sem conferir os envios.')
+    return registro
+
+
+def registrar(registro, identificador, dados, origem):
+    agora = datetime.now().isoformat(timespec='seconds')
+    registro['tarefas'][identificador] = {'origem': origem, 'cadastrada_em': agora, 'dados': dados, 'envios': [{'quando': agora, 'realizacoes': dados['realizacoes']}]}
+    temporario = ARQUIVO.with_suffix('.json.tmp')
+    temporario.write_text(json.dumps(registro, ensure_ascii=False, indent=2), encoding='utf-8')
+    temporario.replace(ARQUIVO)
+
+
+def abrir(p):
+    try:
+        navegador = p.chromium.launch(channel=NAVEGADOR, headless=False, args=['--start-maximized'])
+    except Error:
+        navegador = p.chromium.launch(headless=False, args=['--start-maximized'])
+    return navegador
+
+def formulario(navegador):
+    pagina = navegador.new_page(no_viewport=True, locale='pt-BR')
+    pagina.set_default_timeout(20000)
+    pagina.goto(URL_FORMS, wait_until='domcontentloaded')
+    pagina.locator('div[role="listitem"]').first.wait_for()
+    pagina.bring_to_front()
+    return pagina
+
+
+def clicar(pagina, elemento):
+    elemento.scroll_into_view_if_needed()
+    caixa = elemento.bounding_box()
+    if caixa:
+        pagina.mouse.move(caixa['x'] + caixa['width']/2, caixa['y'] + caixa['height']/2, steps=20)
+    elemento.click()
+
+
+def escolher(pagina, opcoes, valor):
+    alvo = normalizar(valor)
+    pares = [(e, normalizar(e.get_attribute('data-value') or e.get_attribute('aria-label') or e.inner_text())) for e in opcoes.all()]
+    exatos = [e for e, r in pares if r == alvo]
+    candidatos = exatos or [e for e, r in pares if r.startswith(alvo) and len(r) > len(alvo) and not r[len(alvo)].isalnum()]
+    if len(candidatos) != 1:
+        raise ValueError(f'Opção não encontrada ou ambígua: {valor}')
+    clicar(pagina, candidatos[0])
+
+
+def preencher(pagina, dados):
+    pendentes = ORDEM.copy()
+    for _ in range(10):
+        perguntas = []
+        for item in pagina.locator('div[role="listitem"]:visible').all():
+            titulo = item.locator('[role="heading"]')
+            if titulo.count():
+                texto = titulo.first.inner_text().strip().splitlines()
+                if texto: perguntas.append((item, normalizar(texto[0].replace('*', ''))))
+        for campo in pendentes.copy():
+            alvo = normalizar(PERGUNTAS[campo])
+            encontrados = [i for i, t in perguntas if t == alvo] or [i for i, t in perguntas if alvo in t]
+            if not encontrados: continue
+            if len(encontrados) != 1: raise ValueError(f'Pergunta ambígua: {alvo}')
+            item = encontrados[0]
+            valor = dados[campo]
+            radios = item.locator('[role="radio"], [role="checkbox"]')
+            lista = item.locator('[role="listbox"]')
+            if campo == 'urgencia' and radios.count() == 5:
+                clicar(pagina, radios.nth(int(valor)-1))
+            elif radios.count():
+                escolher(pagina, radios, valor)
+            elif lista.count():
+                clicar(pagina, lista.first)
+                opcoes = pagina.locator('[role="option"]:visible')
+                opcoes.first.wait_for()
+                escolher(pagina, opcoes, valor)
+            else:
+                caixa = item.locator('textarea, input[type="text"], input[type="number"], input[type="email"], input:not([type])').first
+                clicar(pagina, caixa)
+                caixa.fill('')
+                caixa.press_sequentially(str(valor), delay=60)
+            pendentes.remove(campo)
+            pagina.wait_for_timeout(ATRASO)
+        if not pendentes: break
+        proximo = pagina.get_by_role('button', name=re.compile(r'^(Próxima|Proxima|Next)$', re.I))
+        if not proximo.count(): break
+        clicar(pagina, proximo.first)
+        pagina.wait_for_timeout(800)
+    if pendentes: raise ValueError(f'Perguntas não encontradas: {pendentes}')
+    clicar(pagina, pagina.get_by_role('button', name=re.compile(r'^(Enviar|Submit)$', re.I)).first)
+    pagina.wait_for_url(re.compile('formResponse'))
+    pagina.locator('div[role="listitem"]').first.wait_for(state='hidden')
+    pagina.wait_for_timeout(1500)
+
+def enviar(p, registro, tarefas, informar=print):
+    if not tarefas: return
+    navegador = abrir(p)
+    try:
+        for indice, (identificador, dados, origem) in enumerate(tarefas):
+            pagina = formulario(navegador)
+            try:
+                informar(f'Cadastrando: {dados["tarefa"]}')
+                preencher(pagina, dados)
+                registrar(registro, identificador, dados, origem)
+                informar('Tarefa cadastrada!')
+            finally:
+                pagina.close()
+            if indice + 1 < len(tarefas):
+                import time
+                time.sleep(0.5)
+    finally:
+        navegador.close()
+
+
+def iniciais(registro):
+    tarefas, contagem = [], Counter()
+    for valores in TAREFAS:
+        try:
+            if len(valores) != len(CAMPOS): raise ValueError('Quantidade incorreta de campos')
+            bruto = dict(zip(CAMPOS, valores))
+            resumo = hashlib.sha1(json.dumps(bruto, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:12]
+            contagem[resumo] += 1
+            identificador = f'auto-{resumo}-{contagem[resumo]}'
+            if identificador not in registro['tarefas']:
+                tarefas.append((identificador, {c: validar(c, v) for c, v in bruto.items()}, 'lista'))
+        except ValueError as erro:
+            print(f'[ERRO] {erro}')
+    return tarefas
+
+
+
+class Aplicativo(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title('Gerenciador de tarefas | Google Forms')
+        self.geometry('1100x760')
+        self.minsize(850, 650)
+        self.registro = carregar()
+        self.eventos = queue.Queue()
+        self.ocupado = False
+        self.protocol('WM_DELETE_WINDOW', self.fechar)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(3, weight=1)
+        ctk.CTkLabel(self, text='Gerenciador de tarefas', font=('Segoe UI', 28, 'bold')).grid(row=0, column=0, padx=24, pady=(18, 8), sticky='w')
+        self.resumo = ctk.CTkLabel(self, text='', font=('Segoe UI', 15))
+        self.resumo.grid(row=1, column=0, padx=24, sticky='w')
+        painel = ctk.CTkFrame(self)
+        painel.grid(row=2, column=0, padx=24, pady=12, sticky='ew')
+        painel.grid_columnconfigure((0, 1), weight=1)
+        self.campos = {}
+        rotulos = {'tarefa':'Nome da tarefa', 'descricao':'Descrição', 'tempo_medio':'Tempo médio', 'realizacoes':'Realizações', 'status':'Status', 'ajuda_externa':'Ajuda externa', 'urgencia':'Urgência (1 a 5)'}
+        opcoes = {'tempo_medio':list(TEMPOS.values()) + ['3 h ou mais'], 'realizacoes':['1','2','3','4','5','Mais de 5'], 'status':STATUS, 'ajuda_externa':['Não','Sim'], 'urgencia':['1','2','3','4','5']}
+        for i, campo in enumerate(rotulos):
+            linha, coluna = divmod(i, 2)
+            ctk.CTkLabel(painel, text=rotulos[campo]).grid(row=linha*2, column=coluna, padx=12, pady=(6,0), sticky='w')
+            widget = ctk.CTkComboBox(painel, values=opcoes[campo]) if campo in opcoes else ctk.CTkEntry(painel)
+            widget.grid(row=linha*2+1, column=coluna, padx=12, pady=(0,5), sticky='ew')
+            self.campos[campo] = widget
+        self.enviar_botao = ctk.CTkButton(painel, text='Cadastrar no Google Forms', command=self.cadastrar)
+        self.enviar_botao.grid(row=7, column=1, padx=12, pady=8, sticky='ew')
+        tabela = ctk.CTkFrame(self)
+        tabela.grid(row=3, column=0, padx=24, sticky='nsew')
+        tabela.grid_columnconfigure(0, weight=1)
+        tabela.grid_rowconfigure(1, weight=1)
+        ctk.CTkLabel(tabela, text='Tarefas cadastradas (histórico local)', font=('Segoe UI', 17, 'bold')).grid(row=0,column=0,padx=10,pady=8,sticky='w')
+        estilo = ttk.Style(self)
+        estilo.theme_use('clam')
+        estilo.configure('Treeview', background='#202b3b', fieldbackground='#202b3b', foreground='white', rowheight=29)
+        estilo.configure('Treeview.Heading', background='#344256', foreground='white')
+        self.tabela = ttk.Treeview(tabela, columns=CAMPOS, show='headings')
+        for campo, largura in zip(CAMPOS, [180,100,180,90,130,85,70]):
+            self.tabela.heading(campo, text=rotulos[campo])
+            self.tabela.column(campo, width=largura, minwidth=65)
+        self.tabela.grid(row=1,column=0,sticky='nsew',padx=(8,0))
+        barra = ttk.Scrollbar(tabela, orient='vertical', command=self.tabela.yview)
+        barra.grid(row=1,column=1,sticky='ns')
+        horizontal = ttk.Scrollbar(tabela, orient='horizontal', command=self.tabela.xview)
+        horizontal.grid(row=2,column=0,sticky='ew')
+        self.tabela.configure(yscrollcommand=barra.set, xscrollcommand=horizontal.set)
+        for i, cor in enumerate(['#86efac','#bef264','#fde047','#fdba74','#fca5a5'],1):
+            self.tabela.tag_configure(str(i), foreground=cor)
+        rodape = ctk.CTkFrame(self, fg_color='transparent')
+        rodape.grid(row=4,column=0,padx=24,pady=12,sticky='ew')
+        rodape.grid_columnconfigure(0,weight=1)
+        self.aviso = ctk.CTkLabel(rodape,text='Pronto',wraplength=650,justify='left')
+        self.aviso.grid(row=0,column=0,sticky='w')
+        self.iniciais_botao = ctk.CTkButton(rodape,text='Enviar lista inicial',command=self.enviar_iniciais)
+        self.iniciais_botao.grid(row=0,column=1,padx=8)
+        self.sair_botao = ctk.CTkButton(rodape,text='Finalizar',command=self.fechar,width=90)
+        self.sair_botao.grid(row=0,column=2)
+        self.atualizar()
+        self.after(100,self.verificar_eventos)
+        self.after(400,self.enviar_iniciais)
+
+    def atualizar(self):
+        self.tabela.delete(*self.tabela.get_children())
+        tarefas = [e['dados'] for e in self.registro['tarefas'].values()]
+        for d in tarefas:
+            self.tabela.insert('', 'end', values=[d[c] for c in CAMPOS], tags=(str(d['urgencia']),))
+        contagem = Counter(d['status'] for d in tarefas)
+        self.resumo.configure(text=f"Total: {len(tarefas)}     |     Em execução: {contagem['Em execução']}     |     Concluídas: {contagem['Concluída']}")
+
+    def cadastrar(self):
+        if self.ocupado: return
+        try:
+            dados = {c: validar(c,w.get()) for c,w in self.campos.items()}
+        except ValueError as erro:
+            messagebox.showwarning('Confira os dados',str(erro),parent=self)
+            return
+        self.executar([('menu-'+uuid.uuid4().hex[:12],dados,'menu')], True)
+
+    def enviar_iniciais(self):
+        if not self.ocupado:
+            tarefas = iniciais(self.registro)
+            if tarefas:
+                self.executar(tarefas, False)
+            else:
+                self.aviso.configure(text='Nenhuma tarefa inicial pendente.')
+
+    def executar(self, tarefas, limpar):
+        self.ocupado = True
+        for w in [*self.campos.values(), self.enviar_botao,self.iniciais_botao,self.sair_botao]:
+            w.configure(state='disabled')
+        self.aviso.configure(text='Abrindo o Google Forms...')
+        registro = copy.deepcopy(self.registro)
+        def trabalho():
+            erro = None
+            try:
+                with sync_playwright() as p:
+                    enviar(p,registro,tarefas,lambda msg:self.eventos.put(('status',msg)))
+            except Exception as exc:
+                erro = str(exc)
+            self.eventos.put(('fim',(registro,erro,limpar)))
+        threading.Thread(target=trabalho,daemon=False).start()
+
+    def verificar_eventos(self):
+        while not self.eventos.empty():
+            tipo, valor = self.eventos.get_nowait()
+            if tipo == 'status':
+                self.aviso.configure(text=valor)
+                continue
+            self.registro, erro, limpar = valor
+            self.ocupado = False
+            for w in [*self.campos.values(),self.enviar_botao,self.iniciais_botao,self.sair_botao]:
+                w.configure(state='normal')
+            self.atualizar()
+            if erro:
+                self.aviso.configure(text='Envio interrompido. Confira o Google Forms antes de repetir.')
+                messagebox.showerror('Erro no cadastro',erro+'\nConfira as respostas antes de reenviar.',parent=self)
+            else:
+                self.aviso.configure(text='Cadastro concluído. Formulário fechado.')
+                if limpar:
+                    for c in ('tarefa','descricao'): self.campos[c].delete(0,'end')
+            self.lift()
+        self.after(100,self.verificar_eventos)
+
+    def fechar(self):
+        if self.ocupado:
+            messagebox.showinfo('Aguarde','O cadastro ainda está em andamento.',parent=self)
+        else:
+            self.destroy()
+
+
+if __name__ == '__main__':
+    ctk.set_appearance_mode('dark')
+    ctk.set_default_color_theme('blue')
+    Aplicativo().mainloop()

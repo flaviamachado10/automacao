@@ -46,6 +46,10 @@
         {
           "quando": "2026-11-25T16:28:22",
           "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:41:44",
+          "realizacoes": 1
         }
       ]
     },
@@ -92,6 +96,10 @@
         },
         {
           "quando": "2026-11-25T16:28:08",
+          "realizacoes": 1
+        },
+        {
+          "quando": "2026-11-25T16:41:29",
           "realizacoes": 1
         }
       ]
@@ -150,6 +158,44 @@
         {
           "quando": "2026-11-25T16:09:03",
           "realizacoes": 1
+        }
+      ]
+    },
+    "menu-00aefa6b2e95": {
+      "origem": "menu",
+      "cadastrada_em": "2026-11-25T16:42:50",
+      "dados": {
+        "tarefa": "lavar o carro",
+        "descricao": "lavar o carro 2",
+        "realizacoes": 2,
+        "status": "Em execução",
+        "ajuda_externa": "Não",
+        "tempo_medio": "2 h",
+        "urgencia": 3
+      },
+      "envios": [
+        {
+          "quando": "2026-11-25T16:42:50",
+          "realizacoes": 2
+        }
+      ]
+    },
+    "menu-9a8ff5f141b8": {
+      "origem": "menu",
+      "cadastrada_em": "2026-12-01T21:49:02",
+      "dados": {
+        "tarefa": "Limpar a casa",
+        "descricao": "tarefa doméstica",
+        "tempo_medio": "10 min",
+        "realizacoes": 4,
+        "status": "Não iniciada",
+        "ajuda_externa": "Sim",
+        "urgencia": 1
+      },
+      "envios": [
+        {
+          "quando": "2026-12-01T21:49:02",
+          "realizacoes": 4
         }
       ]
     }
